@@ -1,0 +1,112 @@
+# H05 — Zero-Copy Streaming JSON Deserializer & Buffer Boundary
+
+[⬅️ Back to Hard Catalog](vi-Hard-Tier-Catalog) · [🏠 Master Hub](vi-Home)
+
+| Attribute                    | Details                                                                                                          |
+| :--------------------------- | :--------------------------------------------------------------------------------------------------------------- |
+| **Case ID**                  | `H05`                                                                                                            |
+| **Difficulty Level**         | 🔴 **Hard** (`60–75 mins` — Senior / Staff Bar)                                                                  |
+| **Task Archetype**           | Systems / Memory + Scale Optimization                                                                            |
+| **Source GitHub Repository** | [`serde-rs/json`](https://github.com/serde-rs/json)                                                              |
+| **Target Files**             | `src/read.rs`, `src/de.rs`, `tests/stream.rs`                                                                    |
+| **Supported Languages**      | `Rust`                                                                                                           |
+| **Hard Taxonomy Pillars**    | Pillar 2 (Streaming Buffer Scale) · Pillar 3 (Borrow-Checker Lifetimes) · Pillar 4 (Partial Read State Recovery) |
+
+---
+
+## 1. Interviewer Setup & Seeded Bug Manifest (Confidential)
+
+### Source Repository & Pull Request (Confidential)
+
+| Field                              | Value                                      |
+| :--------------------------------- | :----------------------------------------- |
+| **Repository**                     | `https://github.com/serde-rs/json`         |
+| **Base SHA (pre-merge)**           | `fd6741f4b0b3fc90a58a6f578e33a9adc6403f3f` |
+| **Merge SHA (reference solution)** | `4c81923102dccbf62a735499bbb9494b05dd7b79` |
+| **Test Command**                   | `cargo test`                               |
+
+### Clean-Room Workspace Provisioning
+
+```bash
+git clone https://github.com/serde-rs/json.git interview-workspace
+cd interview-workspace
+git checkout fd6741f4b0b3fc90a58a6f578e33a9adc6403f3f
+rm -rf .git && git init && git add . && git commit -m "Initial interview baseline"
+cargo test
+```
+
+### Reproducibility Verification
+
+- **Base SHA (`fd6741f4b0b3`)**: the test suite must contain at least one failing test related to the issue.
+- **Merge SHA (`4c81923102dc`)**: the same tests must pass after checkout.
+
+### Files Changed (Reference Solution)
+
+- src/de.rs, src/read.rs
+
+### Failing Tests to Enable
+
+- Failing tests to enable/verify: tests/stream.rs. Run the test command to confirm red on Base SHA and green on Merge SHA.
+
+## 2. Candidate Instructions (Copy-Paste into CoderPad / IDE)
+
+> ### Bug Report: Streaming JSON Deserialization
+>
+> Streaming JSON deserialization has correctness issues on failure and offset tracking.
+>
+> ### Requirements
+>
+> - Return a terminal state (no further values) after a parse failure.
+> - Track byte offsets accurately for partial reads.
+> - Handle top-level primitives and multiple values in a stream.
+>
+> ### Acceptance Criteria
+>
+> 1. Trace the deserializer and stream reader.
+> 2. Fix failure handling and offset tracking.
+> 3. Verify with multi-value streams and error cases.
+
+## 3. The AI Traps & Expected Solution (Confidential)
+
+### Trap 1: Trusting the first plausible fix
+
+- **What Naive AI Writes**: A minimal edit that makes the happy path pass but ignores the edge cases exercised by the real PR (`Return None after stream deserializer has failed`).
+- **Why It Fails**: The PR touches `src/de.rs, src/read.rs, src/lib.rs`; a shallow change leaves the underlying defect (ordering, caching, type resolution, or retry semantics) in place, so hidden tests still fail.
+- **Correct Fix**: Reproduce the failing tests on Base SHA, then implement the same behavior change as the merged PR (study its diff), including edge cases and invariants.
+
+### Trap 2: Over-editing unrelated code
+
+- **What Naive AI Writes**: Refactors surrounding modules "while at it", changing public APIs.
+- **Why It Fails**: Breaks callers and the hidden regression tests; the reference solution is minimal and scoped to the PR's changed lines.
+- **Correct Fix**: Limit edits to the files/lines indicated by the failing tests; keep diffs small and behavior-focused.
+
+## 4. Reference Divide-and-Conquer Prompt Flow
+
+1. **Step 1 (`Understand`)**:
+   > _"Do not write code. Trace the current behavior in `src/de.rs, src/read.rs, src/lib.rs, tests/stream.rs` and identify why the failing tests fail on Base SHA."_
+2. **Step 2 (`Plan`)**:
+   - Reproduce with the test command; list the minimal files to change.
+3. **Step 3 (`Prompt`)**:
+   - Prompt 1: Implement the fix matching the merged PR's behavior, scoped to the failing tests.
+   - Prompt 2: Add/adjust tests for edge cases (empty input, boundary values, error paths).
+4. **Step 4 (`Review`) & Step 5 (`Test`)**:
+   - Run the full test command; confirm all previously-failing tests pass and no regressions.
+
+## 5. HR & Interviewer Grading Rubric (All 7 Criteria)
+
+|   #   | Criterion                        | Strong Hire / Hire (`Score 3–4`)                                                                                                  | No Hire / Blind Vibe-Coder (`Score 1–2`)                                                            |
+| :---: | :------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------- |
+| **1** | **Problem Decomposition**        | Separates `StreamDeserializer` token framing in `src/de.rs` from byte buffering in `src/read.rs`.                                 | Pastes both files into AI and asks for a combined rewrite.                                          |
+| **2** | **Prompt Context Quality**       | Explicitly forbids `unsafe` transmutation and points out the UTF-8 ASCII delimiter property (`0x22` / `0x5C` < `0x80`).           | Prompts _"Fix the borrow checker error in `read.rs`"_ and accepts `unsafe` code.                    |
+| **3** | **Not Blindly Trusting AI**      | Rejects any `unsafe` lifetime cast or premature per-chunk `from_utf8` call.                                                       | Accepts `unsafe { mem::transmute(...) }` to make the compiler happy (**Automatic Veto / No Hire**). |
+| **4** | **Code Reading Speed**           | Quickly grasps `Reference::Borrowed` vs `Reference::Copied` and `peek()` / `discard()` in `Read<'de>`.                            | Struggles to understand why `Read<'de>` has two lifetimes (`'de` and `'s`).                         |
+| **5** | **Bug & Edge-Case Discovery**    | Tests `123true` (invalid), `123[1]` (valid), `{"a":1}{"b":2}` (valid), 1-byte chunked emojis, and `\uD83D\uDE00` surrogate pairs. | Only tests whitespace-separated JSON objects on in-memory slices.                                   |
+| **6** | **Testing Before Claiming Done** | Writes the `ChunkedReader` 1-byte read test in `tests/stream.rs` and runs full `cargo test`.                                      | Only runs existing slice tests without testing `IoRead` with partial reads.                         |
+| **7** | **Explaining Correctness**       | Explains UTF-8 byte encoding (`0xxxxxxx` vs `10xxxxxx` continuation bytes) and why `"`/`\` cannot occur mid-codepoint.            | Cannot explain why scanning for `b'"'` on raw bytes is safe in UTF-8.                               |
+
+### Interviewer Probing Questions (Final 10 Minutes)
+
+1. **Q**: _"Why is it safe to scan raw bytes for `b'"'` (`0x22`) or `b'\\'` (`0x5C`) before validating UTF-8? Couldn't the second or third byte of a multi-byte UTF-8 character happen to equal `0x22`?"_  
+   **Expected Answer**: No! By design of UTF-8, all bytes of any multi-byte character have their high bit set (`>= 0x80`: leading bytes are `110xxxxx`, `1110xxxx`, `11110xxx`, and continuation bytes are `10xxxxxx`). ASCII characters (`0x00..0x7F`), including `"` (`0x22`) and `\` (`0x5C`), never appear anywhere inside a multi-byte character.
+2. **Q**: _"Why can `SliceRead` return `Reference::Borrowed<'de>` while `IoRead` must return `Reference::Copied<'s>`?"_  
+   **Expected Answer**: In `SliceRead<'de>`, the entire input byte slice lives for `'de` (outliving the deserialization call). In `IoRead`, bytes are read incrementally into `self.scratch`, which is cleared and reused on the next string field, so its borrow `'s` only lasts for the duration of the visitor call.

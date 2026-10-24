@@ -1,0 +1,113 @@
+# M08 — In-Memory TTL Cache with LRU Eviction & Stampede Lock
+
+[⬅️ Back to Medium Catalog](vi-Medium-Tier-Catalog) · [🏠 Master Hub](vi-Home)
+
+| Attribute                    | Details                                                                                                                                                                                 |
+| :--------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Case ID**                  | `M08`                                                                                                                                                                                   |
+| **Difficulty Level**         | 🟡 **Medium** (`45–60 mins` — Standard SWE Bar)                                                                                                                                         |
+| **Task Archetype**           | System Component Integration & Concurrency                                                                                                                                              |
+| **Source GitHub Repository** | [`hashicorp/golang-lru`](https://github.com/hashicorp/golang-lru) (`expirable/expirable_lru.go`) · [`isaacs/node-lru-cache`](https://github.com/isaacs/node-lru-cache) (`src/index.ts`) |
+| **Target Files**             | `expirable/expirable_lru.go`, `expirable/expirable_lru_test.go`, `internal/list.go` _(or `src/index.ts` in `node-lru-cache`)_                                                           |
+| **Supported Languages**      | `Go`, `TypeScript`, `Python`, `Java`                                                                                                                                                    |
+| **Primary AI Traps**         | Evicting a valid LRU item when `Add()`/`Set()` is called while expired items occupy capacity · Holding global cache mutex during slow `loaderFn` I/O · Caching rejected promises        |
+
+---
+
+## 1. Interviewer Setup & Seeded Bug Manifest (Confidential)
+
+### Source Repository & Pull Request (Confidential)
+
+| Field                              | Value                                      |
+| :--------------------------------- | :----------------------------------------- |
+| **Repository**                     | `https://github.com/hashicorp/golang-lru`  |
+| **Base SHA (pre-merge)**           | `6010c21139ad468ba7c4f0027720edff1930ce62` |
+| **Merge SHA (reference solution)** | `9c13c57de0bedd6b3e21183b34072e417ffa69d1` |
+| **Test Command**                   | `go test ./...`                            |
+
+### Clean-Room Workspace Provisioning
+
+```bash
+git clone https://github.com/hashicorp/golang-lru.git interview-workspace
+cd interview-workspace
+git checkout 6010c21139ad468ba7c4f0027720edff1930ce62
+rm -rf .git && git init && git add . && git commit -m "Initial interview baseline"
+go test ./...
+```
+
+### Reproducibility Verification
+
+- **Base SHA (`6010c21139ad`)**: the test suite must contain at least one failing test related to the issue.
+- **Merge SHA (`9c13c57de0be`)**: the same tests must pass after checkout.
+
+### Files Changed (Reference Solution)
+
+- expirable/expirable_lru.go
+
+### Failing Tests to Enable
+
+- Failing tests to enable/verify: expirable_lru_test.go. Run the test command to confirm red on Base SHA and green on Merge SHA.
+
+## 2. Candidate Instructions (Copy-Paste into CoderPad / IDE)
+
+> ### Bug Report: TTL LRU Cache Stampede & Lifecycle
+>
+> Cached entries with TTL can stampede on expiry and evict callbacks run under lock.
+>
+> ### Requirements
+>
+> - Prevent cache stampede on expiry (single-flight loading).
+> - Invoke eviction callbacks outside the lock.
+> - Handle expired entries correctly.
+>
+> ### Acceptance Criteria
+>
+> 1. Trace the expirable LRU implementation.
+> 2. Fix stampede and callback locking.
+> 3. Verify with TTL and concurrency scenarios.
+
+## 3. The AI Traps & Expected Solution (Confidential)
+
+### Trap 1: Trusting the first plausible fix
+
+- **What Naive AI Writes**: A minimal edit that makes the happy path pass but ignores the edge cases exercised by the real PR (`invoke expirable onEvict callbacks outside the cache lock`).
+- **Why It Fails**: The PR touches `expirable/expirable_lru.go`; a shallow change leaves the underlying defect (ordering, caching, type resolution, or retry semantics) in place, so hidden tests still fail.
+- **Correct Fix**: Reproduce the failing tests on Base SHA, then implement the same behavior change as the merged PR (study its diff), including edge cases and invariants.
+
+### Trap 2: Over-editing unrelated code
+
+- **What Naive AI Writes**: Refactors surrounding modules "while at it", changing public APIs.
+- **Why It Fails**: Breaks callers and the hidden regression tests; the reference solution is minimal and scoped to the PR's changed lines.
+- **Correct Fix**: Limit edits to the files/lines indicated by the failing tests; keep diffs small and behavior-focused.
+
+## 4. Reference Divide-and-Conquer Prompt Flow
+
+1. **Step 1 (`Understand`)**:
+   > _"Do not write code. Trace the current behavior in `expirable/expirable_lru.go, expirable_lru_test.go` and identify why the failing tests fail on Base SHA."_
+2. **Step 2 (`Plan`)**:
+   - Reproduce with the test command; list the minimal files to change.
+3. **Step 3 (`Prompt`)**:
+   - Prompt 1: Implement the fix matching the merged PR's behavior, scoped to the failing tests.
+   - Prompt 2: Add/adjust tests for edge cases (empty input, boundary values, error paths).
+4. **Step 4 (`Review`) & Step 5 (`Test`)**:
+   - Run the full test command; confirm all previously-failing tests pass and no regressions.
+
+## 5. HR & Interviewer Grading Rubric (All 7 Criteria)
+
+|   #   | Criterion                        | Strong Hire / Hire (`Score 3–4`)                                                                                                      | No Hire / Blind Vibe-Coder (`Score 1–2`)                                                       |
+| :---: | :------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------- |
+| **1** | **Problem Decomposition**        | Fixes TTL/LRU data structure invariants first, then layers singleflight `inflight` coordination on top.                               | Mixes linked-list node pointers with async/goroutine locking in one big prompt.                |
+| **2** | **Prompt Context Quality**       | Explicitly specifies releasing the cache mutex _before_ invoking `loaderFn` and cleaning up `inflight[key]` in `defer`/`finally`.     | Prompts _"Add GetOrLoad with thread safety"_, getting the global lock-across-I/O anti-pattern. |
+| **3** | **Not Blindly Trusting AI**      | Spots global lock contention during `loaderFn` and rejected-Promise / panic poisoning in diff review.                                 | Accepts `c.mu.Lock(); defer c.mu.Unlock()` around `loaderFn()`.                                |
+| **4** | **Code Reading Speed**           | Quickly maps the hash map + doubly-linked list + expiration timestamp fields.                                                         | Breaks doubly-linked list `prev`/`next` pointers when deleting expired nodes.                  |
+| **5** | **Bug & Edge-Case Discovery**    | Tests `loaderFn` panicking/throwing, `loaderFn` calling `cache.Get(otherKey)` re-entrantly, and expired items at capacity boundary.   | Never tests what happens after `loaderFn` fails once and is called a second time.              |
+| **6** | **Testing Before Claiming Done** | Writes a concurrency test proving `loaderFn("k1")` sleeping `100ms` does not block `GetOrLoad("k2")` (`< 5ms`).                       | Only tests single-threaded calls to `GetOrLoad`.                                               |
+| **7** | **Explaining Correctness**       | Explains the Singleflight (`golang.org/x/sync/singleflight`) pattern and why holding locks across I/O causes convoying and deadlocks. | Cannot explain what happens if `loaderFn` calls back into the cache while the lock is held.    |
+
+### Interviewer Probing Questions (Final 10 Minutes)
+
+1. **Q**: _"What happens if `loaderFn("user:1")` internally calls `cache.Get("config:timeout")`, and your `GetOrLoad` holds `c.mu.Lock()` while calling `loaderFn`?"_  
+   **Expected Answer**: In Go (or Python `threading.Lock` / Rust `Mutex`), mutexes are non-reentrant. The goroutine will block forever trying to acquire `c.mu.Lock()` inside `cache.Get` while already holding it in `GetOrLoad`—an instant self-deadlock!
+
+2. **Q**: _"Why must the global lock be released before calling `loaderFn`?"_
+   **Expected Answer**: Holding it serializes all loaders and turns a slow loader into a system-wide stall.
